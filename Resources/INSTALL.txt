@@ -1,0 +1,24 @@
+Installing Notch
+================
+
+1. Drag Notch.app onto the Applications folder in this window.
+
+2. Open Notch from Applications. Because it isn't notarized by Apple,
+   macOS blocks it the first time:
+     - Click "Done" (not "Move to Trash") on the warning.
+     - Open System Settings > Privacy & Security, scroll down, and click
+       "Open Anyway" next to the message about Notch. Confirm with your
+       password or Touch ID.
+
+3. Grant Full Disk Access (this lets Notch read Notification Center):
+     - System Settings > Privacy & Security > Full Disk Access
+     - Click +, choose /Applications/Notch.app, and turn it on.
+     - Quit Notch from its bell icon in the menu bar, then open it again.
+
+4. Click the bell icon in the menu bar. It should say
+   "Capturing notifications". Optional: turn on "Launch at Login".
+
+Tip: turn on Do Not Disturb to hide the regular macOS banners.
+Notifications are still recorded, and Notch still shows them.
+
+Requires macOS 14 (Sonoma) or later. Runs on Apple Silicon and Intel Macs.
