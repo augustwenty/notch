@@ -117,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showTest() {
         model.show(CapturedNotification(
-            id: -Int64(Date().timeIntervalSince1970), bundleID: "com.apple.finder",
+            id: -Int64(Date().timeIntervalSince1970 * 1000), bundleID: "com.apple.finder",
             title: "Hello from the notch", subtitle: "",
             body: "This is what a captured notification looks like. Hover to keep it open, click to open the app.",
             date: Date()))

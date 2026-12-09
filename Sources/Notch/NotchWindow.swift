@@ -22,7 +22,9 @@ extension NSScreen {
 
 /// Borderless, non-activating panel pinned to the top-center of the screen, above the menu bar.
 final class NotchPanel: NSPanel {
-    static let expandedSize = CGSize(width: 440, height: 130)
+    /// Room for a full stack of notifications below the notch.
+    static let expandedSize = CGSize(width: 440,
+                                     height: NotchView.stackHeight(for: NotchModel.maxVisible) + 20)
 
     init(model: NotchModel) {
         super.init(contentRect: .zero,

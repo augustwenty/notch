@@ -1,58 +1,82 @@
 import AppKit
 import SwiftUI
 
-/// Drives what the notch shows: a queue of notifications, one at a time.
+/// Drives what the notch shows: a stack of notifications. New ones join at the bottom,
+/// the oldest leaves from the top, and the rest slide up to fill the gap.
 final class NotchModel: ObservableObject {
-    @Published var current: CapturedNotification?
+    @Published private(set) var visible: [CapturedNotification] = []
     @Published var collapsedSize = CGSize(width: 190, height: 32)
     @Published var hasHardwareNotch = false
-    @Published var hovering = false { didSet { hovering ? cancelTimer() : scheduleDismiss(after: 1.5) } }
+    @Published var hovering = false { didSet { hovering ? cancelAllTimers() : rescheduleAll() } }
+
+    /// How many notifications can be stacked at once; the rest wait in the queue.
+    static let maxVisible = 4
 
     var displayDuration: TimeInterval = 5
     var onActiveChange: ((Bool) -> Void)?
 
     private var queue: [CapturedNotification] = []
-    private var dismissWork: DispatchWorkItem?
+    private var timers: [Int64: DispatchWorkItem] = [:]
+
+    private static let insertAnimation = Animation.spring(response: 0.42, dampingFraction: 0.8)
+    private static let removeAnimation = Animation.spring(response: 0.38, dampingFraction: 0.85)
+
+    var pendingCount: Int { queue.count }
 
     func enqueue(_ items: [CapturedNotification]) {
-        queue.append(contentsOf: items)
-        if current == nil { advance() }
-    }
-
-    func show(_ n: CapturedNotification) {
-        queue.removeAll()
-        present(n)
-    }
-
-    func dismiss() { advance() }
-
-    private func advance() {
-        if queue.isEmpty {
-            cancelTimer()
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) { current = nil }
-            onActiveChange?(false)
-        } else {
-            present(queue.removeFirst())
+        for n in items where !contains(n) {
+            if visible.count < Self.maxVisible { present(n) } else { queue.append(n) }
         }
     }
 
-    private func present(_ n: CapturedNotification) {
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) { current = n }
-        onActiveChange?(true)
-        scheduleDismiss(after: displayDuration)
+    /// Show immediately (replay / test), making room by dropping the oldest if the stack is full.
+    func show(_ n: CapturedNotification) {
+        if contains(n) { scheduleDismiss(n.id, after: displayDuration); return }
+        if visible.count >= Self.maxVisible, let oldest = visible.first { remove(oldest.id, refill: false) }
+        present(n)
     }
 
-    private func scheduleDismiss(after t: TimeInterval) {
-        cancelTimer()
-        guard current != nil, !hovering else { return }
-        let work = DispatchWorkItem { [weak self] in self?.advance() }
-        dismissWork = work
+    func dismiss(_ id: Int64) { remove(id, refill: true) }
+
+    private func contains(_ n: CapturedNotification) -> Bool {
+        visible.contains { $0.id == n.id } || queue.contains { $0.id == n.id }
+    }
+
+    private func present(_ n: CapturedNotification) {
+        withAnimation(Self.insertAnimation) { visible.append(n) }
+        onActiveChange?(true)
+        scheduleDismiss(n.id, after: displayDuration)
+    }
+
+    private func remove(_ id: Int64, refill: Bool) {
+        timers.removeValue(forKey: id)?.cancel()
+        withAnimation(Self.removeAnimation) { visible.removeAll { $0.id == id } }
+        if refill, !queue.isEmpty {
+            present(queue.removeFirst())
+        } else if visible.isEmpty {
+            onActiveChange?(false)
+        }
+    }
+
+    private func scheduleDismiss(_ id: Int64, after t: TimeInterval) {
+        timers.removeValue(forKey: id)?.cancel()
+        guard !hovering else { return }
+        let work = DispatchWorkItem { [weak self] in self?.remove(id, refill: true) }
+        timers[id] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: work)
     }
 
-    private func cancelTimer() { dismissWork?.cancel(); dismissWork = nil }
+    /// After hover ends, leave top-to-bottom, one after another.
+    private func rescheduleAll() {
+        for (i, n) in visible.enumerated() {
+            scheduleDismiss(n.id, after: 1.5 + Double(i) * 0.6)
+        }
+    }
 
-    var pendingCount: Int { queue.count }
+    private func cancelAllTimers() {
+        timers.values.forEach { $0.cancel() }
+        timers.removeAll()
+    }
 }
 
 /// Notch silhouette: concave "ears" at the top corners, rounded bottom corners.
@@ -87,12 +111,23 @@ struct NotchShape: Shape {
 struct NotchView: View {
     @ObservedObject var model: NotchModel
 
-    private var expanded: Bool { model.current != nil }
+    static let rowHeight: CGFloat = 62
+    static let rowSpacing: CGFloat = 8
+    static let topInset: CGFloat = 4
+    static let bottomInset: CGFloat = 14
+
+    /// Height of the area below the notch needed to show `count` stacked notifications.
+    static func stackHeight(for count: Int) -> CGFloat {
+        guard count > 0 else { return 0 }
+        return topInset + CGFloat(count) * rowHeight + CGFloat(count - 1) * rowSpacing + bottomInset
+    }
+
+    private var expanded: Bool { !model.visible.isEmpty }
 
     private var shapeSize: CGSize {
         expanded
             ? CGSize(width: NotchPanel.expandedSize.width,
-                     height: model.collapsedSize.height + 78)
+                     height: model.collapsedSize.height + Self.stackHeight(for: model.visible.count))
             : model.collapsedSize
     }
 
@@ -103,31 +138,38 @@ struct NotchView: View {
                     .fill(.black)
                     .shadow(color: .black.opacity(expanded ? 0.35 : 0), radius: 10, y: 4)
 
-                if let n = model.current {
-                    NotificationContent(notification: n, pending: model.pendingCount)
-                        .padding(.top, model.collapsedSize.height + 4)
-                        .padding(.horizontal, 32)
-                        .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .top)))
-                        .id(n.id)
+                VStack(spacing: Self.rowSpacing) {
+                    ForEach(model.visible) { n in
+                        NotificationContent(notification: n,
+                                            pending: n.id == model.visible.last?.id ? model.pendingCount : 0)
+                            .frame(height: Self.rowHeight)
+                            .contentShape(Rectangle())
+                            .onTapGesture { open(n) }
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .opacity.combined(with: .scale(scale: 0.9, anchor: .top))))
+                    }
                 }
+                .padding(.top, model.collapsedSize.height + Self.topInset)
+                .padding(.horizontal, 32)
             }
-            .frame(width: shapeSize.width, height: shapeSize.height)
+            .frame(width: shapeSize.width, height: shapeSize.height, alignment: .top)
+            .clipShape(NotchShape(topRadius: expanded ? 14 : 0, bottomRadius: expanded ? 24 : 9))
             // On Macs without a notch, nothing is drawn until a notification arrives.
             .opacity(expanded || model.hasHardwareNotch ? 1 : 0)
             .contentShape(Rectangle())
             .onHover { model.hovering = $0 }
-            .onTapGesture { open(model.current) }
 
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private func open(_ n: CapturedNotification?) {
-        if let n, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: n.bundleID) {
+    private func open(_ n: CapturedNotification) {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: n.bundleID) {
             NSWorkspace.shared.open(url)
         }
-        model.dismiss()
+        model.dismiss(n.id)
     }
 }
 
